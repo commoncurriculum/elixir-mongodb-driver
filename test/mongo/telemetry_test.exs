@@ -116,7 +116,7 @@ defmodule Mongo.TelemetryTest do
     assert address =~ ":27017"
   end
 
-  test "an operation whose last attempt failed on its connection stops with the reply an earlier attempt decoded" do
+  test "an operation whose last attempt failed without a reply stops without an earlier attempt's reply size" do
     attach_commands(self())
     event = %{database_name: "earlier_db", address: "earlier:27017"}
     error = %Mongo.Error{message: "tcp recv: closed", host: "later:27017"}
@@ -127,7 +127,17 @@ defmodule Mongo.TelemetryTest do
         {:error, error}
       end)
 
-    assert_receive {:command, :stop, _, %{database: "earlier_db", address: "later:27017", error: ^error, reply_bytes: 120, returned_documents: nil}}
+    assert_receive {:command, :stop, _, %{database: "earlier_db", address: "later:27017", error: ^error, reply_bytes: nil, returned_documents: nil}}
+
+    no_server = %Mongo.Error{message: "no server"}
+
+    {:error, ^no_server} =
+      Mongo.Telemetry.span(nil, [find: "coll"], [], fn ->
+        :ok = Mongo.Telemetry.failed(event, %Mongo.Error{message: "not primary", code: 10_107}, 120)
+        {:error, no_server}
+      end)
+
+    assert_receive {:command, :stop, _, %{database: "earlier_db", address: "earlier:27017", error: ^no_server, reply_bytes: nil}}
   end
 
   test "a lazily decoded getMore stops when its reply arrives, before its batch is consumed", %{pid: top, coll: coll, catcher: catcher} do

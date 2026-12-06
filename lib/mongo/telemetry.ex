@@ -27,12 +27,12 @@ defmodule Mongo.Telemetry do
 
   @doc """
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
-  every retry and the server selection of each. The stop carries the operation's error and, from the
-  last reply it decoded (see `succeeded/3` and `failed/3`), even when a later attempt failed
-  without one: its database, its server (or the server whose connection failed), `reply_bytes`, its
-  size on the wire, and `returned_documents`, how many documents a cursor batch or `findAndModify`
-  returned. `reply_bytes` is `nil` when no reply was decoded; `returned_documents` is `nil` for every
-  other command and for a failed operation.
+  every retry and the server selection of each. The stop carries the operation's error, the database
+  and server of the last reply it decoded (see `succeeded/3` and `failed/3`), or the server whose
+  connection failed, and two sizes of the reply the result came from: `reply_bytes`, its size on the
+  wire, and `returned_documents`, how many documents a cursor batch or `findAndModify` returned.
+  Both are `nil` when the result came from no reply, such as a connection failure after an earlier
+  attempt's reply; `returned_documents` is also `nil` for every other command and for a failure.
   `fun`'s result is returned as is. `:caller` is the process the operation runs for: the session's
   caller for commit and abort, which run in the session process, and the emitting process otherwise.
   """
@@ -121,8 +121,9 @@ defmodule Mongo.Telemetry do
 
     stopped =
       case result do
-        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> %{attempt | address: host, error: error, returned_documents: nil}
-        {:error, error} -> %{attempt | error: error, returned_documents: nil}
+        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> %{attempt | address: host, error: error, returned_documents: nil, reply_bytes: nil}
+        {:error, error} when error == attempt.error -> %{attempt | returned_documents: nil}
+        {:error, error} -> %{attempt | error: error, returned_documents: nil, reply_bytes: nil}
         _result -> attempt
       end
 
