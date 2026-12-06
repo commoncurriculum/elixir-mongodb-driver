@@ -1667,7 +1667,7 @@ defmodule Mongo do
 
   defp run_command_session(session, cmd, opts) do
     with {:ok, conn, new_cmd, opts} <- Session.bind_session(session, cmd, opts),
-         {:ok, _cmd, {_doc, _event, _flags, duration} = response} <- execute(conn, %Query{action: {:command, new_cmd}}, opts),
+         {:ok, _cmd, {_doc, _event, _flags, duration, _bytes} = response} <- execute(conn, %Query{action: {:command, new_cmd}}, opts),
          :ok <- Session.update_session(session, response, opts),
          {:ok, {_flags, doc}} <- check_for_error(response, cmd, opts) do
       {:ok, doc, duration}
@@ -1691,19 +1691,19 @@ defmodule Mongo do
   # decodes its getMore batches itself, a few documents at a time; but when someone is
   # subscribed to command events, which carry decoded replies, they are decoded here as well.
   defp execute(conn, query, opts) do
-    with {:ok, query, {doc, event, flags, duration}} <- DBConnection.execute(conn, query, [], opts) do
+    with {:ok, query, {doc, event, flags, duration, bytes}} <- DBConnection.execute(conn, query, [], opts) do
       case opts[:lazy_cursor] == true and Registry.lookup(:events_registry, :commands) == [] do
-        true -> {:ok, query, {doc, event, flags, duration}}
-        false -> materialize(query, {doc, event, flags, duration})
+        true -> {:ok, query, {doc, event, flags, duration, bytes}}
+        false -> materialize(query, {doc, event, flags, duration, bytes})
       end
     end
   end
 
   # The duration includes decoding, as before. Fails like a reply that cannot be decoded in the
   # connection (see Mongo.MongoDBConnection.Utils).
-  defp materialize(query, {doc, event, flags, duration}) do
+  defp materialize(query, {doc, event, flags, duration, bytes}) do
     {decoding, doc} = :timer.tc(fn -> BSON.LazyDocuments.materialize(doc) end)
-    {:ok, query, {doc, event, flags, duration + decoding}}
+    {:ok, query, {doc, event, flags, duration + decoding, bytes}}
   rescue
     error ->
       Logger.error("Unable to send request to database because of #{inspect(error)}")
@@ -1822,7 +1822,7 @@ defmodule Mongo do
   ##
   # Checks for an error and broadcast the event.
   ##
-  defp check_for_error({%{"ok" => ok} = response, %{request_id: request_id, operation_id: operation_id, connection_id: connection_id} = event, flags, duration}, cmd, opts) when ok == 1 do
+  defp check_for_error({%{"ok" => ok} = response, %{request_id: request_id, operation_id: operation_id, connection_id: connection_id} = event, flags, duration, bytes}, cmd, opts) when ok == 1 do
     Events.notify(
       %CommandSucceededEvent{
         reply: response,
@@ -1836,12 +1836,12 @@ defmodule Mongo do
     )
 
     log_success(response, cmd, duration, opts)
-    Mongo.Telemetry.succeeded(event, response)
+    Mongo.Telemetry.succeeded(event, response, bytes)
 
     {:ok, {flags, response}}
   end
 
-  defp check_for_error({%{"ok" => ok} = response, event, flags, duration}, cmd, opts) when ok == 1 do
+  defp check_for_error({%{"ok" => ok} = response, event, flags, duration, bytes}, cmd, opts) when ok == 1 do
     Events.notify(
       %CommandSucceededEvent{
         reply: response,
@@ -1852,12 +1852,12 @@ defmodule Mongo do
     )
 
     log_success(response, cmd, duration, opts)
-    Mongo.Telemetry.succeeded(event, response)
+    Mongo.Telemetry.succeeded(event, response, bytes)
 
     {:ok, {flags, response}}
   end
 
-  defp check_for_error({doc, %{request_id: request_id, operation_id: operation_id, connection_id: connection_id} = event, _flags, duration}, cmd, opts) do
+  defp check_for_error({doc, %{request_id: request_id, operation_id: operation_id, connection_id: connection_id} = event, _flags, duration, bytes}, cmd, opts) do
     error = Mongo.Error.exception(doc)
 
     Events.notify(
@@ -1873,12 +1873,12 @@ defmodule Mongo do
     )
 
     do_log(cmd, duration, opts)
-    Mongo.Telemetry.failed(event, error)
+    Mongo.Telemetry.failed(event, error, bytes)
 
     {:error, error}
   end
 
-  defp check_for_error({doc, event, _flags, duration}, cmd, opts) do
+  defp check_for_error({doc, event, _flags, duration, bytes}, cmd, opts) do
     error = Mongo.Error.exception(doc)
 
     Events.notify(
@@ -1891,7 +1891,7 @@ defmodule Mongo do
     )
 
     do_log(cmd, duration, opts)
-    Mongo.Telemetry.failed(event, error)
+    Mongo.Telemetry.failed(event, error, bytes)
 
     {:error, error}
   end

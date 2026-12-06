@@ -237,7 +237,7 @@ defmodule Mongo.Session do
   @doc """
   Update the `operationTime` for causally consistent read commands. There is no need to call this function directly. It is called automatically.
   """
-  def update_session(pid, {doc, _event, _flags, _duration}, opts \\ []) do
+  def update_session(pid, {doc, _event, _flags, _duration, _bytes}, opts \\ []) do
     case opts
          |> write_concern()
          |> acknowledged?() do

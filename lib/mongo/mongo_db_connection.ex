@@ -313,9 +313,9 @@ defmodule Mongo.MongoDBConnection do
     op = op_msg(flags: flags, sections: [section(payload_type: 0, payload: payload(doc: cmd))])
 
     case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
+      {duration, {:ok, flags, doc, bytes}} ->
         state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
+        {:ok, {doc, event, flags, duration, bytes}, state}
 
       {_duration, error} ->
         error
@@ -333,8 +333,8 @@ defmodule Mongo.MongoDBConnection do
     Events.notify(event, :commands)
 
     case :timer.tc(fn -> Utils.get_response(state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
-        {:ok, {doc, event, flags, duration}, state}
+      {duration, {:ok, flags, doc, bytes}} ->
+        {:ok, {doc, event, flags, duration, bytes}, state}
 
       {_duration, error} ->
         error
@@ -391,9 +391,9 @@ defmodule Mongo.MongoDBConnection do
     :telemetry.execute([:mongodb_driver, :start], %{}, metadata)
 
     case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
+      {duration, {:ok, flags, doc, bytes}} ->
         state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
+        {:ok, {doc, event, flags, duration, bytes}, state}
 
       {_duration, error} ->
         error
@@ -418,9 +418,9 @@ defmodule Mongo.MongoDBConnection do
     timeout = Keyword.get(opts, :timeout, state.timeout)
 
     case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
+      {duration, {:ok, flags, doc, bytes}} ->
         state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
+        {:ok, {doc, event, flags, duration, bytes}, state}
 
       {_duration, error} ->
         error
