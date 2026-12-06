@@ -1836,7 +1836,7 @@ defmodule Mongo do
     )
 
     log_success(response, cmd, duration, opts)
-    Mongo.Telemetry.attempt(event, Mongo.Telemetry.reply_error(response))
+    Mongo.Telemetry.reply(event, response)
 
     {:ok, {flags, response}}
   end
@@ -1852,7 +1852,7 @@ defmodule Mongo do
     )
 
     log_success(response, cmd, duration, opts)
-    Mongo.Telemetry.attempt(event, Mongo.Telemetry.reply_error(response))
+    Mongo.Telemetry.reply(event, response)
 
     {:ok, {flags, response}}
   end

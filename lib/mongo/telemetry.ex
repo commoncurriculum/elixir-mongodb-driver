@@ -27,7 +27,8 @@ defmodule Mongo.Telemetry do
   @doc """
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
   every retry and the server selection of each. The stop carries the database and server of the
-  last reply the operation got (see `attempt/2`) and its error. `fun`'s result is returned as is.
+  last reply the operation got (see `attempt/2`), its error, and `returned_rows`: the documents a
+  cursor batch or `findAndModify` returned, `nil` for every other command and for a failure. `fun`'s result is returned as is.
   `:caller` is the process the operation runs for: the session's caller for commit and abort,
   which run in the session process, and the emitting process otherwise.
   """
@@ -61,10 +62,26 @@ defmodule Mongo.Telemetry do
   @doc false
   # Records one attempt's reply, in the process that got it, for the span around it.
   @spec attempt(map, Exception.t() | nil) :: :ok
-  def attempt(event, error) do
-    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error})
+  def attempt(event, error), do: record(event, error, nil)
+
+  @doc false
+  # Records a reply the server accepted, with how many documents it returned.
+  @spec reply(map, BSON.document()) :: :ok
+  def reply(event, reply), do: record(event, reply_error(reply), returned_rows(reply))
+
+  defp record(event, error, returned_rows) do
+    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_rows: returned_rows})
     :ok
   end
+
+  defp returned_rows(%{"cursor" => %{"firstBatch" => batch}}), do: batch_length(batch)
+  defp returned_rows(%{"cursor" => %{"nextBatch" => batch}}), do: batch_length(batch)
+  defp returned_rows(%{"lastErrorObject" => _, "value" => nil}), do: 0
+  defp returned_rows(%{"lastErrorObject" => _, "value" => _}), do: 1
+  defp returned_rows(_reply), do: nil
+
+  defp batch_length(%BSON.LazyDocuments{} = batch), do: BSON.LazyDocuments.count(batch)
+  defp batch_length(batch) when is_list(batch), do: length(batch)
 
   @doc false
   @spec register_topology(String.t() | nil, [String.t()]) :: :ok
@@ -89,16 +106,16 @@ defmodule Mongo.Telemetry do
   end
 
   defp stop(attempt, result) do
-    attempt = attempt || %{database: nil, address: nil, error: nil}
+    attempt = attempt || %{database: nil, address: nil, error: nil, returned_rows: nil}
 
-    {address, error} =
+    {address, error, returned_rows} =
       case result do
-        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> {host, error}
-        {:error, error} -> {attempt.address, error}
-        _result -> {attempt.address, attempt.error}
+        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> {host, error, nil}
+        {:error, error} -> {attempt.address, error, nil}
+        _result -> {attempt.address, attempt.error, attempt.returned_rows}
       end
 
-    stop = %{address: address, error: error}
+    stop = %{address: address, error: error, returned_rows: returned_rows}
 
     case attempt.database do
       database when is_binary(database) -> Map.put(stop, :database, database)
