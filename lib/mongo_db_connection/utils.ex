@@ -42,7 +42,7 @@ defmodule Mongo.MongoDBConnection.Utils do
     {:ok, flags, doc, bytes}
   end
 
-  defp unsized(request, id, state) do
+  defp command_reply(request, id, state) do
     with {:ok, flags, doc, _bytes} <- post_request(request, id, state) do
       {:ok, flags, doc}
     end
@@ -67,7 +67,7 @@ defmodule Mongo.MongoDBConnection.Utils do
 
     request = op_msg(flags: 0, sections: [section(payload_type: 0, payload: payload(doc: command))])
 
-    unsized(request, id, state)
+    command_reply(request, id, state)
   end
 
   def command(id, command, state) do
@@ -80,7 +80,7 @@ defmodule Mongo.MongoDBConnection.Utils do
       end
 
     request = op_query(coll: ns, query: command, select: "", num_skip: 0, num_return: 1, flags: [])
-    unsized(request, id, state)
+    command_reply(request, id, state)
   end
 
   def get_doc(op_reply() = response) do

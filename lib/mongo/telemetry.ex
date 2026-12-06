@@ -23,8 +23,7 @@ defmodule Mongo.Telemetry do
   ]
 
   @attempt {__MODULE__, :attempt}
-  @no_sizes %{returned_documents: nil, reply_bytes: nil}
-  @no_attempt %{database: nil, address: nil, error: nil, sizes: @no_sizes}
+  @no_attempt %{database: nil, address: nil, error: nil, returned_documents: nil, reply_bytes: nil}
 
   @doc """
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
@@ -66,14 +65,21 @@ defmodule Mongo.Telemetry do
 
   @doc false
   @spec succeeded(map, BSON.document(), non_neg_integer) :: :ok
-  def succeeded(event, reply, bytes), do: record(event, reply_error(reply), %{returned_documents: returned_documents(reply), reply_bytes: bytes})
+  def succeeded(event, reply, bytes), do: record(event, reply_error(reply), returned_documents(reply), bytes)
 
   @doc false
   @spec failed(map, Exception.t(), non_neg_integer) :: :ok
-  def failed(event, error, bytes), do: record(event, error, %{returned_documents: nil, reply_bytes: bytes})
+  def failed(event, error, bytes), do: record(event, error, nil, bytes)
 
-  defp record(event, error, sizes) do
-    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, sizes: sizes})
+  defp record(event, error, returned_documents, reply_bytes) do
+    Process.put(@attempt, %{
+      database: Map.get(event, :database_name),
+      address: Map.get(event, :address),
+      error: error,
+      returned_documents: returned_documents,
+      reply_bytes: reply_bytes
+    })
+
     :ok
   end
 
@@ -111,14 +117,17 @@ defmodule Mongo.Telemetry do
   defp stop(attempt, result) do
     attempt = attempt || @no_attempt
 
-    {address, error, sizes} =
+    stop =
       case result do
-        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> {host, error, @no_sizes}
-        {:error, error} -> {attempt.address, error, %{attempt.sizes | returned_documents: nil}}
-        _result -> {attempt.address, attempt.error, attempt.sizes}
-      end
+        {:error, %Mongo.Error{host: host} = error} when is_binary(host) ->
+          %{address: host, error: error, returned_documents: nil, reply_bytes: nil}
 
-    stop = Map.merge(%{address: address, error: error}, sizes)
+        {:error, error} ->
+          %{address: attempt.address, error: error, returned_documents: nil, reply_bytes: attempt.reply_bytes}
+
+        _result ->
+          %{address: attempt.address, error: attempt.error, returned_documents: attempt.returned_documents, reply_bytes: attempt.reply_bytes}
+      end
 
     case attempt.database do
       database when is_binary(database) -> Map.put(stop, :database, database)
