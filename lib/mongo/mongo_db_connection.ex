@@ -413,8 +413,8 @@ defmodule Mongo.MongoDBConnection do
     end
   end
 
-  defp timed(event, receive) do
-    case :timer.tc(receive) do
+  defp timed(event, request) do
+    case :timer.tc(request) do
       {duration, {:ok, flags, doc, bytes}} -> {:ok, {doc, event, flags, duration, bytes}}
       {_duration, error} -> error
     end
