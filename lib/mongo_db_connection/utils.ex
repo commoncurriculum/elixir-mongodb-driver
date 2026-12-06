@@ -38,8 +38,9 @@ defmodule Mongo.MongoDBConnection.Utils do
   end
 
   defp sized_doc(response, bytes) do
-    {:ok, flags, doc} = get_doc(response)
-    {:ok, flags, doc, bytes}
+    with {:ok, flags, doc} <- get_doc(response) do
+      {:ok, flags, doc, bytes}
+    end
   end
 
   defp command_reply(request, id, state) do

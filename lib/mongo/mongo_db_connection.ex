@@ -325,12 +325,8 @@ defmodule Mongo.MongoDBConnection do
 
     Events.notify(event, :commands)
 
-    case :timer.tc(fn -> Utils.get_response(state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc, bytes}} ->
-        {:ok, {doc, event, flags, duration, bytes}, state}
-
-      {_duration, error} ->
-        error
+    with {:ok, reply} <- timed(event, fn -> Utils.get_response(state.request_id, %{state | timeout: timeout}) end) do
+      {:ok, reply, state}
     end
   end
 
@@ -412,12 +408,15 @@ defmodule Mongo.MongoDBConnection do
   end
 
   defp post(op, event, timeout, state) do
-    case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc, bytes}} ->
-        {:ok, {doc, event, flags, duration, bytes}, %{state | request_id: state.request_id + 1}}
+    with {:ok, reply} <- timed(event, fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
+      {:ok, reply, %{state | request_id: state.request_id + 1}}
+    end
+  end
 
-      {_duration, error} ->
-        error
+  defp timed(event, receive) do
+    case :timer.tc(receive) do
+      {duration, {:ok, flags, doc, bytes}} -> {:ok, {doc, event, flags, duration, bytes}}
+      {_duration, error} -> error
     end
   end
 
