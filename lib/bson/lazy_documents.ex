@@ -109,23 +109,23 @@ defmodule BSON.LazyDocuments do
   @spec to_list(t) :: [BSON.document()]
   def to_list(%__MODULE__{} = lazy), do: to_list(lazy, [])
 
-  @doc "Counts the documents from their length prefixes, without decoding them."
-  @spec count(t) :: non_neg_integer
-  def count(%__MODULE__{binary: binary}), do: count(binary, 0)
-
-  defp count("", count), do: count
-
-  defp count(<<0x03, rest::binary>>, count) do
-    <<size::little-signed-32, _::binary>> = document = skip_key(rest)
-    <<_document::binary-size(size), rest::binary>> = document
-    count(rest, count + 1)
-  end
-
   defp to_list([], chunks), do: chunks |> Enum.reverse() |> Enum.concat()
 
   defp to_list(lazy, chunks) do
     {docs, rest} = take(lazy, :all)
     to_list(rest, [docs | chunks])
+  end
+
+  @doc "Counts the documents from their length prefixes, without decoding them."
+  @spec count(t) :: non_neg_integer
+  def count(%__MODULE__{binary: binary}), do: count(binary, 0)
+
+  defp count("", counted), do: counted
+
+  defp count(<<0x03, rest::binary>>, counted) do
+    <<size::little-signed-32, _::binary>> = document = skip_key(rest)
+    <<_document::binary-size(size), rest::binary>> = document
+    count(rest, counted + 1)
   end
 
   @doc false

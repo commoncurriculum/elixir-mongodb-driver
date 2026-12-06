@@ -72,7 +72,7 @@ defmodule Mongo.Telemetry do
   def failed(event, error), do: record(event, error, nil)
 
   defp record(event, error, returned_documents) do
-    Process.put(@attempt, %{@no_attempt | database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_documents: returned_documents})
+    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_documents: returned_documents})
     :ok
   end
 
