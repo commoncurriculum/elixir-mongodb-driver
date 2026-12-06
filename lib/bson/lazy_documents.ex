@@ -116,6 +116,18 @@ defmodule BSON.LazyDocuments do
     to_list(rest, [docs | chunks])
   end
 
+  @doc "Counts the documents from their length prefixes, without decoding them."
+  @spec count(t) :: non_neg_integer
+  def count(%__MODULE__{binary: binary}), do: count(binary, 0)
+
+  defp count("", counted), do: counted
+
+  defp count(<<0x03, rest::binary>>, counted) do
+    <<size::little-signed-32, _::binary>> = document = skip_key(rest)
+    <<_document::binary-size(size), rest::binary>> = document
+    count(rest, counted + 1)
+  end
+
   @doc false
   # Replaces the lazy cursor batch of a command reply by the decoded list.
   def materialize(%{"cursor" => %{} = cursor} = reply) do

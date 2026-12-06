@@ -170,4 +170,23 @@ defmodule Mongo.TelemetryTest do
     assert_receive {:command, :start, _, %{command: :abortTransaction, caller: ^test}, session}
     assert session != test
   end
+
+  test "a reply stops with how many documents it returned, a lazy getMore batch included", %{pid: top, coll: coll} do
+    {:ok, _} = Mongo.insert_many(top, coll, Enum.map(1..300, &%{n: &1}))
+    attach_commands(self())
+
+    top |> Mongo.find(coll, %{}, batch_size: 120) |> Stream.run()
+    assert_received {:command, :stop, _, %{command: :find, returned_documents: 120}}
+    assert_received {:command, :stop, _, %{command: :getMore, returned_documents: 120}}
+    assert_received {:command, :stop, _, %{command: :getMore, returned_documents: 60}}
+
+    {:ok, _} = Mongo.find_one_and_update(top, coll, %{n: 1}, %{"$set" => %{m: 1}})
+    assert_received {:command, :stop, _, %{command: :findAndModify, returned_documents: 1}}
+
+    {:ok, %Mongo.FindAndModifyResult{value: nil}} = Mongo.find_one_and_update(top, coll, %{n: 0}, %{"$set" => %{m: 1}})
+    assert_received {:command, :stop, _, %{command: :findAndModify, returned_documents: 0}}
+
+    {:ok, _} = Mongo.insert_one(top, coll, %{n: 301})
+    assert_received {:command, :stop, _, %{command: :insert, returned_documents: nil}}
+  end
 end
