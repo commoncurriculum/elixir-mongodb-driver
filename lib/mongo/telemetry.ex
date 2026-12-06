@@ -23,12 +23,14 @@ defmodule Mongo.Telemetry do
   ]
 
   @attempt {__MODULE__, :attempt}
+  @no_attempt %{database: nil, address: nil, error: nil, returned_documents: nil}
 
   @doc """
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
   every retry and the server selection of each. The stop carries the database and server of the
-  last reply the operation got (see `attempt/2`), its error, and `returned_rows`: the documents a
-  cursor batch or `findAndModify` returned, `nil` for every other command and for a failure.
+  last reply the operation got (see `succeeded/2` and `failed/2`), its error, and
+  `returned_documents`: how many documents a cursor batch or `findAndModify` returned, `nil` for
+  every other command and for a failure.
   `fun`'s result is returned as is. `:caller` is the process the operation runs for: the session's
   caller for commit and abort, which run in the session process, and the emitting process otherwise.
   """
@@ -59,26 +61,26 @@ defmodule Mongo.Telemetry do
     end
   end
 
-  @doc false
-  # Records one attempt's reply, in the process that got it, for the span around it.
-  @spec attempt(map, Exception.t() | nil) :: :ok
-  def attempt(event, error), do: record(event, error, nil)
+  # Each attempt's reply is recorded, in the process that got it, for the span around it.
 
   @doc false
-  # Records a reply the server accepted, with how many documents it returned.
-  @spec reply(map, BSON.document()) :: :ok
-  def reply(event, reply), do: record(event, reply_error(reply), returned_rows(reply))
+  @spec succeeded(map, BSON.document()) :: :ok
+  def succeeded(event, reply), do: record(event, reply_error(reply), returned_documents(reply))
 
-  defp record(event, error, returned_rows) do
-    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_rows: returned_rows})
+  @doc false
+  @spec failed(map, Exception.t()) :: :ok
+  def failed(event, error), do: record(event, error, nil)
+
+  defp record(event, error, returned_documents) do
+    Process.put(@attempt, %{@no_attempt | database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_documents: returned_documents})
     :ok
   end
 
-  defp returned_rows(%{"cursor" => %{"firstBatch" => batch}}), do: batch_length(batch)
-  defp returned_rows(%{"cursor" => %{"nextBatch" => batch}}), do: batch_length(batch)
-  defp returned_rows(%{"lastErrorObject" => _, "value" => nil}), do: 0
-  defp returned_rows(%{"lastErrorObject" => _, "value" => _}), do: 1
-  defp returned_rows(_reply), do: nil
+  defp returned_documents(%{"cursor" => %{"firstBatch" => batch}}), do: batch_length(batch)
+  defp returned_documents(%{"cursor" => %{"nextBatch" => batch}}), do: batch_length(batch)
+  defp returned_documents(%{"lastErrorObject" => _, "value" => nil}), do: 0
+  defp returned_documents(%{"lastErrorObject" => _, "value" => _}), do: 1
+  defp returned_documents(_reply), do: nil
 
   defp batch_length(%BSON.LazyDocuments{} = batch), do: BSON.LazyDocuments.count(batch)
   defp batch_length(batch) when is_list(batch), do: length(batch)
@@ -106,16 +108,16 @@ defmodule Mongo.Telemetry do
   end
 
   defp stop(attempt, result) do
-    attempt = attempt || %{database: nil, address: nil, error: nil, returned_rows: nil}
+    attempt = attempt || @no_attempt
 
-    {address, error, returned_rows} =
+    {address, error, returned_documents} =
       case result do
         {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> {host, error, nil}
         {:error, error} -> {attempt.address, error, nil}
-        _result -> {attempt.address, attempt.error, attempt.returned_rows}
+        _result -> {attempt.address, attempt.error, attempt.returned_documents}
       end
 
-    stop = %{address: address, error: error, returned_rows: returned_rows}
+    stop = %{address: address, error: error, returned_documents: returned_documents}
 
     case attempt.database do
       database when is_binary(database) -> Map.put(stop, :database, database)
@@ -134,8 +136,7 @@ defmodule Mongo.Telemetry do
 
   defp parts(_cmd), do: {nil, nil}
 
-  @spec reply_error(map) :: Mongo.WriteError.t() | Mongo.Error.t() | nil
-  def reply_error(%{"writeErrors" => write_errors} = doc), do: %Mongo.WriteError{n: doc["n"], ok: doc["ok"], write_errors: write_errors}
-  def reply_error(%{"writeConcernError" => error}), do: Mongo.Error.exception(error)
-  def reply_error(_doc), do: nil
+  defp reply_error(%{"writeErrors" => write_errors} = doc), do: %Mongo.WriteError{n: doc["n"], ok: doc["ok"], write_errors: write_errors}
+  defp reply_error(%{"writeConcernError" => error}), do: Mongo.Error.exception(error)
+  defp reply_error(_doc), do: nil
 end
