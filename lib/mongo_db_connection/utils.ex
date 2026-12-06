@@ -14,12 +14,13 @@ defmodule Mongo.MongoDBConnection.Utils do
   @header_size 4 * 4
 
   @doc """
-    Sends a request id and waits for the response with the same id
+    Sends a request id and waits for the response with the same id. Returns the reply with its
+    size on the wire, in bytes.
   """
   def post_request(op, id, state) do
     with :ok <- send_data(encode(id, op), state),
-         {:ok, ^id, response} <- recv_data(nil, "", state) do
-      get_doc(response)
+         {:ok, ^id, response, bytes} <- recv_data(nil, "", state) do
+      sized_doc(response, bytes)
     end
   rescue
     error ->
@@ -31,8 +32,20 @@ defmodule Mongo.MongoDBConnection.Utils do
   In case of the flag :exhaust_allowed is used, the driver should read further data from the server.
   """
   def get_response(_id, state) do
-    with {:ok, _new_id, response} <- recv_data(nil, "", state) do
-      get_doc(response)
+    with {:ok, _new_id, response, bytes} <- recv_data(nil, "", state) do
+      sized_doc(response, bytes)
+    end
+  end
+
+  defp sized_doc(response, bytes) do
+    with {:ok, flags, doc} <- get_doc(response) do
+      {:ok, flags, doc, bytes}
+    end
+  end
+
+  defp command_reply(request, id, state) do
+    with {:ok, flags, doc, _bytes} <- post_request(request, id, state) do
+      {:ok, flags, doc}
     end
   end
 
@@ -55,7 +68,7 @@ defmodule Mongo.MongoDBConnection.Utils do
 
     request = op_msg(flags: 0, sections: [section(payload_type: 0, payload: payload(doc: command))])
 
-    post_request(request, id, state)
+    command_reply(request, id, state)
   end
 
   def command(id, command, state) do
@@ -68,7 +81,7 @@ defmodule Mongo.MongoDBConnection.Utils do
       end
 
     request = op_query(coll: ns, query: command, select: "", num_skip: 0, num_return: 1, flags: [])
-    post_request(request, id, state)
+    command_reply(request, id, state)
   end
 
   def get_doc(op_reply() = response) do
@@ -126,7 +139,8 @@ defmodule Mongo.MongoDBConnection.Utils do
   defp recv_data(header, data, %{connection: {mod, socket}} = state) do
     case decode_response(header, data) do
       {:ok, id, reply, ""} ->
-        {:ok, id, reply}
+        msg_header(length: length) = header
+        {:ok, id, reply, @header_size + length}
 
       :error ->
         case mod.recv(socket, 0, state.timeout) do

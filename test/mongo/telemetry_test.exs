@@ -101,7 +101,8 @@ defmodule Mongo.TelemetryTest do
   test "a command that fails on the server stops with its error", %{pid: top, coll: coll} do
     attach_commands(self())
     {:error, error} = Mongo.find_one(top, coll, %{"$bad" => 1})
-    assert_receive {:command, :stop, _, %{command: :find, error: ^error}}
+    assert_receive {:command, :stop, _, %{command: :find, error: ^error, returned_documents: nil, reply_bytes: bytes}}
+    assert bytes > 0
   end
 
   test "a command whose connection times out stops with the network error", %{pid: top, coll: coll} do
@@ -111,8 +112,32 @@ defmodule Mongo.TelemetryTest do
     {:error, %Mongo.Error{message: message} = error} = Mongo.find_one(top, coll, %{"$where" => "sleep(500) || true"}, timeout: 100)
 
     assert message =~ "tcp recv"
-    assert_receive {:command, :stop, _, %{command: :find, collection: ^coll, address: address, error: ^error}}
+    assert_receive {:command, :stop, _, %{command: :find, collection: ^coll, address: address, error: ^error, reply_bytes: nil}}
     assert address =~ ":27017"
+  end
+
+  test "an operation whose last attempt failed without a reply stops without an earlier attempt's reply size" do
+    attach_commands(self())
+    event = %{database_name: "earlier_db", address: "earlier:27017"}
+    error = %Mongo.Error{message: "tcp recv: closed", host: "later:27017"}
+
+    {:error, ^error} =
+      Mongo.Telemetry.span(nil, [find: "coll"], [], fn ->
+        :ok = Mongo.Telemetry.failed(event, %Mongo.Error{message: "not primary", code: 10_107}, 120)
+        {:error, error}
+      end)
+
+    assert_receive {:command, :stop, _, %{database: "earlier_db", address: "later:27017", error: ^error, reply_bytes: nil, returned_documents: nil}}
+
+    no_server = %Mongo.Error{message: "no server"}
+
+    {:error, ^no_server} =
+      Mongo.Telemetry.span(nil, [find: "coll"], [], fn ->
+        :ok = Mongo.Telemetry.failed(event, %Mongo.Error{message: "not primary", code: 10_107}, 120)
+        {:error, no_server}
+      end)
+
+    assert_receive {:command, :stop, _, %{database: "earlier_db", address: "earlier:27017", error: ^no_server, reply_bytes: nil}}
   end
 
   test "a lazily decoded getMore stops when its reply arrives, before its batch is consumed", %{pid: top, coll: coll, catcher: catcher} do
@@ -188,5 +213,24 @@ defmodule Mongo.TelemetryTest do
 
     {:ok, _} = Mongo.insert_one(top, coll, %{n: 301})
     assert_received {:command, :stop, _, %{command: :insert, returned_documents: nil}}
+  end
+
+  test "a reply stops with its size on the wire, a reply carrying an error included", %{pid: top, coll: coll} do
+    {:ok, _} = Mongo.insert_many(top, coll, Enum.map(1..100, &%{n: &1, text: String.duplicate("a", 1_000)}))
+    attach_commands(self())
+
+    [_ | _] = top |> Mongo.find(coll, %{}, batch_size: 60) |> Enum.to_list()
+    assert_received {:command, :stop, _, %{command: :find, reply_bytes: find_bytes}}
+    assert_received {:command, :stop, _, %{command: :getMore, reply_bytes: get_more_bytes}}
+    assert find_bytes > 60 * 1_000 and find_bytes < 61 * 1_100
+    assert get_more_bytes > 40 * 1_000 and get_more_bytes < 41 * 1_100
+
+    {:ok, _} = Mongo.insert_one(top, coll, %{_id: 1})
+    assert_receive {:command, :stop, _, %{command: :insert, error: nil, reply_bytes: insert_bytes}}
+    assert insert_bytes > 0
+
+    {:error, _} = Mongo.insert_one(top, coll, %{_id: 1})
+    assert_receive {:command, :stop, _, %{command: :insert, error: %Mongo.WriteError{}, reply_bytes: error_bytes}}
+    assert error_bytes > insert_bytes
   end
 end

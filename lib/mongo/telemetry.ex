@@ -23,14 +23,16 @@ defmodule Mongo.Telemetry do
   ]
 
   @attempt {__MODULE__, :attempt}
-  @no_attempt %{database: nil, address: nil, error: nil, returned_documents: nil}
+  @no_attempt %{database: nil, address: nil, error: nil, returned_documents: nil, reply_bytes: nil}
 
   @doc """
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
-  every retry and the server selection of each. The stop carries the database and server of the
-  last reply the operation got (see `succeeded/2` and `failed/2`), its error, and
-  `returned_documents`: how many documents a cursor batch or `findAndModify` returned, `nil` for
-  every other command and for a failure.
+  every retry and the server selection of each. The stop carries the operation's error, the database
+  and server of the last reply it decoded (see `succeeded/3` and `failed/3`), or the server whose
+  connection failed, and two sizes of the reply the result came from: `reply_bytes`, its size on the
+  wire, and `returned_documents`, how many documents a cursor batch or `findAndModify` returned.
+  Both are `nil` when the result came from no reply, such as a connection failure after an earlier
+  attempt's reply; `returned_documents` is also `nil` for every other command and for a failure.
   `fun`'s result is returned as is. `:caller` is the process the operation runs for: the session's
   caller for commit and abort, which run in the session process, and the emitting process otherwise.
   """
@@ -64,15 +66,22 @@ defmodule Mongo.Telemetry do
   # Each attempt's reply is recorded, in the process that got it, for the span around it.
 
   @doc false
-  @spec succeeded(map, BSON.document()) :: :ok
-  def succeeded(event, reply), do: record(event, reply_error(reply), returned_documents(reply))
+  @spec succeeded(map, BSON.document(), non_neg_integer) :: :ok
+  def succeeded(event, reply, bytes), do: record(event, reply_error(reply), returned_documents(reply), bytes)
 
   @doc false
-  @spec failed(map, Exception.t()) :: :ok
-  def failed(event, error), do: record(event, error, nil)
+  @spec failed(map, Exception.t(), non_neg_integer) :: :ok
+  def failed(event, error, bytes), do: record(event, error, nil, bytes)
 
-  defp record(event, error, returned_documents) do
-    Process.put(@attempt, %{database: Map.get(event, :database_name), address: Map.get(event, :address), error: error, returned_documents: returned_documents})
+  defp record(event, error, returned_documents, reply_bytes) do
+    Process.put(@attempt, %{
+      database: Map.get(event, :database_name),
+      address: Map.get(event, :address),
+      error: error,
+      returned_documents: returned_documents,
+      reply_bytes: reply_bytes
+    })
+
     :ok
   end
 
@@ -110,18 +119,17 @@ defmodule Mongo.Telemetry do
   defp stop(attempt, result) do
     attempt = attempt || @no_attempt
 
-    {address, error, returned_documents} =
+    stopped =
       case result do
-        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> {host, error, nil}
-        {:error, error} -> {attempt.address, error, nil}
-        _result -> {attempt.address, attempt.error, attempt.returned_documents}
+        {:error, %Mongo.Error{host: host} = error} when is_binary(host) -> %{attempt | address: host, error: error, returned_documents: nil, reply_bytes: nil}
+        {:error, error} when error == attempt.error -> %{attempt | returned_documents: nil}
+        {:error, error} -> %{attempt | error: error, returned_documents: nil, reply_bytes: nil}
+        _result -> attempt
       end
 
-    stop = %{address: address, error: error, returned_documents: returned_documents}
-
-    case attempt.database do
-      database when is_binary(database) -> Map.put(stop, :database, database)
-      _none -> stop
+    case stopped do
+      %{database: database} when is_binary(database) -> stopped
+      _none -> Map.delete(stopped, :database)
     end
   end
 

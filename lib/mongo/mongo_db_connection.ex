@@ -312,14 +312,7 @@ defmodule Mongo.MongoDBConnection do
 
     op = op_msg(flags: flags, sections: [section(payload_type: 0, payload: payload(doc: cmd))])
 
-    case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
-        state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
-
-      {_duration, error} ->
-        error
-    end
+    post(op, event, timeout, state)
   end
 
   ##
@@ -332,12 +325,8 @@ defmodule Mongo.MongoDBConnection do
 
     Events.notify(event, :commands)
 
-    case :timer.tc(fn -> Utils.get_response(state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
-        {:ok, {doc, event, flags, duration}, state}
-
-      {_duration, error} ->
-        error
+    with {:ok, reply} <- timed(event, fn -> Utils.get_response(state.request_id, %{state | timeout: timeout}) end) do
+      {:ok, reply, state}
     end
   end
 
@@ -390,14 +379,7 @@ defmodule Mongo.MongoDBConnection do
 
     :telemetry.execute([:mongodb_driver, :start], %{}, metadata)
 
-    case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
-        state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
-
-      {_duration, error} ->
-        error
-    end
+    post(op, event, timeout, state)
   end
 
   defp send_command({:command, cmd}, opts, state) do
@@ -417,19 +399,25 @@ defmodule Mongo.MongoDBConnection do
     op = op_query(coll: Utils.namespace("$cmd", state, opts[:database]), query: cmd, select: "", num_skip: 0, num_return: 1, flags: flags(flags))
     timeout = Keyword.get(opts, :timeout, state.timeout)
 
-    case :timer.tc(fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
-      {duration, {:ok, flags, doc}} ->
-        state = %{state | request_id: state.request_id + 1}
-        {:ok, {doc, event, flags, duration}, state}
-
-      {_duration, error} ->
-        error
-    end
+    post(op, event, timeout, state)
   end
 
   defp send_command(:error, _opts, state) do
     exception = Mongo.Error.exception("Test-case")
     {:disconnect, exception, state}
+  end
+
+  defp post(op, event, timeout, state) do
+    with {:ok, reply} <- timed(event, fn -> Utils.post_request(op, state.request_id, %{state | timeout: timeout}) end) do
+      {:ok, reply, %{state | request_id: state.request_id + 1}}
+    end
+  end
+
+  defp timed(event, request) do
+    case :timer.tc(request) do
+      {duration, {:ok, flags, doc, bytes}} -> {:ok, {doc, event, flags, duration, bytes}}
+      {_duration, error} -> error
+    end
   end
 
   defp pulling_out?(cmd, key) do
