@@ -28,9 +28,9 @@ defmodule Mongo.Telemetry do
   Emits `[:mongodb_driver, :command, :start | :stop | :exception]` around one logical operation:
   every retry and the server selection of each. The stop carries the database and server of the
   last reply the operation got (see `attempt/2`), its error, and `returned_rows`: the documents a
-  cursor batch or `findAndModify` returned, `nil` for every other command and for a failure. `fun`'s result is returned as is.
-  `:caller` is the process the operation runs for: the session's caller for commit and abort,
-  which run in the session process, and the emitting process otherwise.
+  cursor batch or `findAndModify` returned, `nil` for every other command and for a failure.
+  `fun`'s result is returned as is. `:caller` is the process the operation runs for: the session's
+  caller for commit and abort, which run in the session process, and the emitting process otherwise.
   """
   @spec span(GenServer.server() | nil, BSON.document(), Keyword.t(), (-> result)) :: result when result: var
   def span(topology, cmd, opts, fun) do
