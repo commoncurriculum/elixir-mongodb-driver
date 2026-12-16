@@ -1,0 +1,79 @@
+name: Benchmark
+# Runs bench/compare.sh for two commits on one runner, in turns, and posts the
+# medians to the run summary. The raw runs are uploaded as results.tsv.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base commit (e.g. upstream master)
+        required: true
+        default: f42b86f
+      pr:
+        description: Commit (SHA or origin/branch) to compare against base
+        required: true
+      rounds:
+        description: Rounds (each runs base, then pr)
+        default: "2"
+      runs:
+        description: Measured runs per case per round
+        default: "3"
+      cases:
+        description: Cases to run, space-separated (empty runs all, see bench/encoder.exs)
+        default: ""
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Start a 3-node replica set
+        run: |
+          # Docker Hub's official image, from AWS's public mirror (see mongodb_driver.yml).
+          for port in 27017 27018 27019; do
+            docker run -d --name "mongo$port" --network host public.ecr.aws/docker/library/mongo:8.0 \
+              --replSet rs0 --port "$port" --bind_ip 127.0.0.1
+          done
+          shell() { docker exec mongo27017 mongosh --quiet --port 27017 --eval "$1"; }
+          timeout 120 bash -c "$(declare -f shell); until shell 'db.adminCommand({ping: 1}).ok' >/dev/null 2>&1; do sleep 1; done"
+          shell 'rs.initiate({_id: "rs0", members: [0, 1, 2].map(i => ({_id: i, host: "127.0.0.1:" + (27017 + i)}))})'
+          timeout 120 bash -c "$(declare -f shell); until shell 'db.hello().isWritablePrimary' | grep -q true; do sleep 1; done"
+          timeout 120 bash -c "$(declare -f shell); until [ \"\$(shell 'rs.status().members.filter(m => m.state == 2).length')\" = 2 ]; do sleep 1; done"
+
+      - name: Read .tool-versions
+        uses: marocchino/tool-versions-action@v1
+        id: versions
+
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ steps.versions.outputs.elixir }}
+          otp-version: ${{ steps.versions.outputs.erlang }}
+
+      - name: Run the benchmark
+        env:
+          BASE: ${{ inputs.base }}
+          PR: ${{ inputs.pr }}
+          ROUNDS: ${{ inputs.rounds }}
+          RUNS: ${{ inputs.runs }}
+          CASES: ${{ inputs.cases }}
+        run: |
+          echo "Runner: $(nproc) CPUs, $(free -g | awk '/Mem/ {print $2}') GB" | tee summary.txt
+          # shellcheck disable=SC2086
+          bench/compare.sh "$BASE" "$PR" "$ROUNDS" "$RUNS" $CASES | tee bench.log
+          {
+            echo '```'
+            cat summary.txt
+            grep '^#' bench/results.tsv | sort -u
+            grep -E 'x$' bench.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: bench/results.tsv

@@ -24,7 +24,9 @@ jobs:
         env:
           MONGODB_VERSION: ${{ matrix.mongodb-version }}
         run: |
-          docker run -d --name mongodb -p 27017:27017 "mongo:$MONGODB_VERSION" --replSet rs_1 --bind_ip_all --setParameter enableTestCommands=1
+          # Docker Hub's official image, from AWS's public mirror: pulls from
+          # Docker Hub itself fail on GitHub's runners with a login error.
+          docker run -d --name mongodb -p 27017:27017 "public.ecr.aws/docker/library/mongo:$MONGODB_VERSION" --replSet rs_1 --bind_ip_all --setParameter enableTestCommands=1
           shell() { docker exec mongodb sh -c 'if command -v mongosh >/dev/null; then mongosh --quiet --eval "$1"; else mongo --quiet --eval "$1"; fi' _ "$1"; }
           timeout 120 bash -c "$(declare -f shell); until shell 'db.adminCommand({ping: 1}).ok' >/dev/null 2>&1; do sleep 1; done"
           shell 'rs.initiate({_id: "rs_1", members: [{_id: 0, host: "localhost:27017"}]})'
